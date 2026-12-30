@@ -158,24 +158,31 @@ export function Switch({ on, label, change }: { on: boolean; label: string; chan
 /** A button that asks once more before it does something that cannot be undone. */
 export function Sure({ children, ask, run }: { children: ComponentChildren; ask: string; run: () => void }) {
   const [asked, setAsked] = useState(false);
-  if (!asked) {
-    return (
-      <button class="quiet" onClick={() => setAsked(true)}>
-        {children}
-      </button>
-    );
-  }
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!asked) return;
+    // Pressing anything else means no. Losing focus does not: in Safari's engine, a click on a button takes it away.
+    const press = (e: PointerEvent) => !button.current!.contains(e.target as Node) && setAsked(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setAsked(false);
+    const timer = setTimeout(() => setAsked(false), 5000);
+    document.addEventListener("pointerdown", press);
+    document.addEventListener("keydown", key);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("pointerdown", press);
+      document.removeEventListener("keydown", key);
+    };
+  }, [asked]);
   return (
     <button
-      class="quiet danger"
-      ref={(b) => b?.focus()}
-      onBlur={() => setAsked(false)}
+      ref={button}
+      class={asked ? "quiet danger" : "quiet"}
       onClick={() => {
-        setAsked(false);
-        run();
+        setAsked(!asked);
+        if (asked) run();
       }}
     >
-      {ask}
+      {asked ? ask : children}
     </button>
   );
 }

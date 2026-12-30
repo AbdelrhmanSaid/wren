@@ -4,6 +4,7 @@ pub mod dictation;
 pub mod dictionary;
 pub mod downloads;
 pub mod engine;
+pub mod language;
 mod pill;
 mod shortcut;
 pub mod store;
@@ -136,9 +137,38 @@ fn history(store: State<Store>) -> History {
 #[tauri::command(async)]
 fn set_language(app: AppHandle, store: State<Store>, code: String) -> Result<(), String> {
     catalog::pack_with(&code).ok_or("Wren does not know that language.")?;
-    store.change(|s| s.language = Some(code))?;
+    store.change(|s| {
+        s.spoken.insert(code.clone());
+        s.language = Some(code);
+        s.automatic = false;
+    })?;
     prepare(&app);
     update_menu(&app);
+    changed(&app);
+    Ok(())
+}
+
+/// Turns detection on or off.
+#[tauri::command(async)]
+fn set_automatic(app: AppHandle, store: State<Store>, folders: State<Folders>, on: bool) -> Result<(), String> {
+    store.change(|s| {
+        s.automatic = on;
+        // Someone who downloaded a model speaks at least one of its languages. Which one is a guess: its first.
+        for pack in catalog::PACKS.iter().filter(|p| on && downloads::path(&folders.models, p).exists()) {
+            if !pack.languages.iter().any(|l| s.spoken.contains(l.code)) {
+                s.spoken.insert(pack.languages[0].code.into());
+            }
+        }
+    })?;
+    update_menu(&app);
+    changed(&app);
+    Ok(())
+}
+
+/// Adds a language to those that can be detected, or takes it out.
+#[tauri::command(async)]
+fn set_spoken(app: AppHandle, store: State<Store>, language: String, spoken: bool) -> Result<(), String> {
+    store.change(|s| if spoken { s.spoken.insert(language) } else { s.spoken.remove(&language) })?;
     changed(&app);
     Ok(())
 }
@@ -198,10 +228,18 @@ fn cancel_download(app: AppHandle, running: State<Downloads>, id: String) {
 }
 
 #[tauri::command(async)]
-fn remove_pack(app: AppHandle, folders: State<Folders>, engine: State<Engine>, id: String) -> Result<(), String> {
-    let model = downloads::path(&folders.models, find_pack(&id)?);
+fn remove_pack(
+    app: AppHandle,
+    store: State<Store>,
+    folders: State<Folders>,
+    engine: State<Engine>,
+    id: String,
+) -> Result<(), String> {
+    let pack = find_pack(&id)?;
+    let model = downloads::path(&folders.models, pack);
     engine.forget(model.clone());
     std::fs::remove_file(model).map_err(|e| format!("The model could not be removed: {e}"))?;
+    store.change(|s| s.spoken.retain(|spoken| pack.languages.iter().all(|l| l.code != spoken)))?;
     update_menu(&app);
     changed(&app);
     Ok(())
@@ -335,14 +373,17 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = app.state::<Store>().settings();
     let models = &app.state::<Folders>().models;
     let languages = Submenu::with_id(app, "languages", "Language", true)?;
-    for pack in catalog::PACKS.iter().filter(|p| downloads::path(models, p).exists()) {
-        for language in pack.languages {
-            let chosen = settings.language.as_deref() == Some(language.code);
-            let id = format!("language:{}", language.code);
-            languages.append(&CheckMenuItem::with_id(app, id, language.name, true, chosen, None::<&str>)?)?;
-        }
+    let installed = || catalog::PACKS.iter().filter(|p| downloads::path(models, p).exists()).flat_map(|p| p.languages);
+    if installed().count() > 1 {
+        languages.append(&CheckMenuItem::with_id(app, "automatic", "Automatic", true, settings.automatic, None::<&str>)?)?;
+        languages.append(&PredefinedMenuItem::separator(app)?)?;
     }
-    languages.set_enabled(!languages.items()?.is_empty())?;
+    for language in installed() {
+        let chosen = !settings.automatic && settings.language.as_deref() == Some(language.code);
+        let id = format!("language:{}", language.code);
+        languages.append(&CheckMenuItem::with_id(app, id, language.name, true, chosen, None::<&str>)?)?;
+    }
+    languages.set_enabled(installed().next().is_some())?;
     Menu::with_items(
         app,
         &[
@@ -381,7 +422,7 @@ pub fn run() {
             let updates = app.clone();
             let helpers = app.path().resolve("models", BaseDirectory::Resource)?;
             app.manage(Engine::spawn(&helpers, move |update| match update {
-                Update::Lost { message, text } => updates.state::<Dictation>().send(Signal::Lost { message, text }),
+                Update::Lost { message, said } => updates.state::<Dictation>().send(Signal::Lost { message, said }),
                 update => _ = updates.emit("recording", update),
             }));
 
@@ -401,6 +442,13 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main(app),
                     "dictate" => app.state::<Dictation>().send(Signal::Toggle(Origin::Shortcut)),
+                    "automatic" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let on = !app.state::<Store>().settings().automatic;
+                            set_automatic(app.clone(), app.state(), app.state(), on)
+                        });
+                    }
                     "quit" => app.exit(0),
                     id => {
                         if let Some(code) = id.strip_prefix("language:") {
@@ -429,6 +477,8 @@ pub fn run() {
             snapshot,
             history,
             set_language,
+            set_automatic,
+            set_spoken,
             set_variant,
             download,
             cancel_download,

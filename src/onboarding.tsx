@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { backend } from "./backend";
 import { Allowed, useWatch } from "./pages/settings";
 import { Icon, Keys, Logo, matches, megabytes, Progress, Search, ShortcutPicker } from "./parts";
-import { attempt, type Choice, choices, chosen, download, installed, snapshot } from "./state";
+import { attempt, type Choice, choices, chosen, fetchModels, installed, ready, snapshot, speak } from "./state";
 
 const steps = [Welcome, Language, Permissions, Try];
 
@@ -51,8 +51,8 @@ function Welcome({ next }: Moves) {
 
 /** What the Mac is set to, as a first suggestion. */
 function guess(): string[] {
-  const ready = installed.value.map((c) => c.language.code);
-  if (ready.length > 0) return ready;
+  const here = installed.value.map((c) => c.language.code).filter((c) => snapshot.value!.settings.spoken.includes(c));
+  if (here.length > 0) return here;
   for (const wanted of navigator.languages) {
     const [language] = wanted.split("-");
     const found = choices.value.find((c) => c.language.code.split(/[-_]/)[0] === language);
@@ -75,8 +75,8 @@ function Language({ next, back }: Moves) {
   const toggle = (code: string) =>
     setPicked(picked.includes(code) ? picked.filter((c) => c !== code) : [...picked, code]);
   const go = async () => {
-    if (!(await attempt(() => backend.setLanguage(wanted[0].language.code)))) return;
-    download(...wanted); // carries on during the next steps
+    if (!(await speak(wanted))) return;
+    fetchModels(wanted); // carries on during the next steps
     next();
   };
 
@@ -84,7 +84,7 @@ function Language({ next, back }: Moves) {
     <>
       <div class="content">
         <h1>What do you speak?</h1>
-        <p>Pick one or more. You can add others later.</p>
+        <p>Pick one or more. With several, Wren hears which one you are speaking.</p>
         <Search value={search} change={setSearch} />
         <div class="choices" role="group" aria-label="Languages">
           {shown.map(({ language }) => {
@@ -130,7 +130,7 @@ function Arriving() {
     return (
       <div class="arriving">
         {choice.language.name} is not downloaded.
-        <button class="soft" onClick={() => download(choice)}>
+        <button class="soft" onClick={() => fetchModels([choice])}>
           Download
         </button>
       </div>
@@ -189,10 +189,9 @@ function Try({ back }: Moves) {
   const { settings, shortcutWorks } = snapshot.value!;
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
-  const ready = chosen.value?.pack.installed;
   useEffect(() => {
-    if (ready) field.current?.focus();
-  }, [ready]);
+    if (ready.value) field.current?.focus();
+  }, [ready.value]);
   return (
     <>
       <div class="content">
@@ -204,7 +203,7 @@ function Try({ back }: Moves) {
           ref={field}
           value={text}
           onInput={(e) => setText(e.currentTarget.value)}
-          placeholder={ready ? "Your words land here" : ""}
+          placeholder={ready.value ? "Your words land here" : ""}
           aria-label="Try it here"
           dir="auto"
         />

@@ -30,6 +30,8 @@ export interface Snapshot {
   settings: {
     onboarded: boolean;
     language: string | null;
+    automatic: boolean;
+    spoken: string[];
     variants: Record<string, string>;
     shortcut: string;
     keepHistory: boolean;
@@ -62,12 +64,15 @@ export type Phase =
 export type Update =
   | { type: "text"; settled: string; live: string }
   | { type: "level"; value: number }
+  | { type: "language"; code: string }
   | { type: "silent" };
 
 export const backend = {
   snapshot: () => invoke<Snapshot>("snapshot"),
   history: () => invoke<History>("history"),
   setLanguage: (code: string) => invoke<void>("set_language", { code }),
+  setAutomatic: (on: boolean) => invoke<void>("set_automatic", { on }),
+  setSpoken: (language: string, spoken: boolean) => invoke<void>("set_spoken", { language, spoken }),
   setVariant: (language: string, variant: string) => invoke<void>("set_variant", { language, variant }),
   download: (id: string) => invoke<void>("download", { id }),
   cancelDownload: (id: string) => invoke<void>("cancel_download", { id }),

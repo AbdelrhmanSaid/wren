@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { backend } from "./backend";
 import { Icon } from "./parts";
-import { attempt, chosen, installed, page } from "./state";
+import { attempt, choices, chosen, detected, installed, page, phase, snapshot } from "./state";
+
+function label() {
+  if (!snapshot.value!.settings.automatic) return chosen.value?.pack.installed ? chosen.value.language.name : "Choose a language";
+  const busy = phase.value.phase === "listening" || phase.value.phase === "finishing";
+  const heard = busy && choices.value.find((c) => c.language.code === detected.value);
+  return heard ? heard.language.name : "Automatic";
+}
 
 /** The language in use, and a menu of the others that are ready. */
 export function Switcher() {
@@ -36,19 +43,32 @@ export function Switcher() {
   }, [open]);
 
   if (installed.value.length === 0) return null;
-  const now = chosen.value;
+  const { automatic } = snapshot.value!.settings;
   return (
     <div class="switcher" ref={box}>
       <button aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="languages" />
-        {now?.pack.installed ? now.language.name : "Choose a language"}
+        {label()}
         <Icon name="down" />
       </button>
       {open && (
         <div class="menu" role="menu" aria-label="Language to dictate in">
           <div class="scroll">
+            {installed.value.length > 1 && (
+              <button
+                role="menuitemradio"
+                aria-checked={automatic}
+                onClick={() => {
+                  setOpen(false);
+                  attempt(() => backend.setAutomatic(true));
+                }}
+              >
+                {automatic ? <Icon name="check" /> : <span class="icon" />}
+                Automatic
+              </button>
+            )}
             {installed.value.map(({ language }) => {
-              const on = language.code === now?.language.code;
+              const on = !automatic && language.code === chosen.value?.language.code;
               return (
                 <button
                   key={language.code}

@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { backend, type Note } from "../backend";
 import { Icon, Keys, WaveLine } from "../parts";
-import { attempt, chosen, history, page, phase, snapshot, spoken } from "../state";
+import { attempt, chosen, history, page, phase, ready, snapshot, spoken } from "../state";
 
 export function Home() {
   const now = phase.value;
@@ -18,7 +18,7 @@ export function Home() {
 
 function Invitation() {
   const { settings, shortcutWorks, mayType } = snapshot.value!;
-  if (!chosen.value?.pack.installed) {
+  if (!ready.value) {
     const receiving = chosen.value?.pack.received != null;
     return (
       <>

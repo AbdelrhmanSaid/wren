@@ -4,7 +4,8 @@ Hold a shortcut, talk, and the text lands wherever the cursor is. Speech is reco
 [TinyASR](https://github.com/dkaraush/tinyasr); no audio is sent anywhere.
 
 - Works in every app, with a small floating pill that shows only the waves
-- 73 languages to download, several at once, with a switcher in the window and the menu bar
+- 73 languages to download, several at once. Wren can hear which of yours you are speaking, or you choose it in the
+  window or the menu bar
 - A dictionary for names, short forms and long phrases
 - A history of what was said, kept on this Mac, which can be turned off
 
@@ -31,12 +32,14 @@ In `src-tauri/src`:
 - `dictation.rs`: one dictation from start to end, on one thread
 - `shortcut.rs`, `pill.rs`, `system.rs`: the global shortcut, the floating pill, permissions and typing into other apps
 - `engine.rs`, `audio.rs`, `transcript.rs`: the recognizer, the microphone, and the text built from the two
+- `language.rs`: detecting the spoken language. It is decided after 2 seconds of speech and checked once more after 8
+  or at the end; if that changes it, the text starts over from the kept audio
 - `dictionary.rs`, `store.rs`: the user's words, settings and history, stored as JSON in
   `~/Library/Application Support/dev.redot.wren`
 - `catalog.rs`, `downloads.rs`: the languages, and fetching their models
 
-The windows are in `src` (TypeScript and Preact). `src-tauri/resources/models` has the two small models every language
-uses: voice detection and paragraphs. `src-tauri/vendor/tinyasr` is the TinyASR source.
+The windows are in `src` (TypeScript and Preact). `src-tauri/resources/models` has the three small models every
+language uses: voice detection, language detection and paragraphs. `src-tauri/vendor/tinyasr` is the TinyASR source.
 
 ## Test
 
@@ -44,5 +47,6 @@ uses: voice detection and paragraphs. `src-tauri/vendor/tinyasr` is the TinyASR 
 cd src-tauri && cargo test
 ```
 
-The speech tests use the macOS `say` command and download the English model on the first run. To try a debug build
-without speaking, set `WREN_PCM` to a file of raw 16-bit mono 48 kHz audio; it is played in place of the microphone.
+The speech tests use the macOS `say` command and download the English and Arabic models on the first run. To try a
+debug build without speaking, set `WREN_PCM` to a file of raw 16-bit mono 48 kHz audio; it is played in place of the
+microphone.

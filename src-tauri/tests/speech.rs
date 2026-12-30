@@ -1,72 +1,39 @@
 //! Recognizes real speech, made with the macOS `say` command.
 #![cfg(target_os = "macos")]
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
+mod common;
+
 use std::time::Instant;
 
+use common::{helpers, model, plain};
 use wren_lib::dictionary::Entry;
-use wren_lib::engine::{Job, Recognizer, load};
-use wren_lib::{catalog, downloads};
+use wren_lib::engine::{Recognizer, load};
 
-const RATE: u32 = 48_000;
+const RATE: u32 = 16_000;
 
 fn say(name: &str, text: &str) -> Vec<f32> {
-    let path: PathBuf = std::env::temp_dir().join(format!("tinyasr-{}-{name}.wav", std::process::id()));
-    let format = format!("--data-format=LEI16@{RATE}");
-    let status = Command::new("say").args(["-v", "Samantha", &format, "-o"]).arg(&path).arg(text).status().unwrap();
-    assert!(status.success());
-    let samples = hound::WavReader::open(&path).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
-    std::fs::remove_file(&path).unwrap();
-    samples
-}
-
-/// The English model, downloaded on the first run and kept in the build folder.
-fn english() -> PathBuf {
-    static MODEL: OnceLock<PathBuf> = OnceLock::new();
-    MODEL
-        .get_or_init(|| {
-            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("models");
-            let pack = catalog::pack_with("en").unwrap();
-            let model = downloads::path(&dir, pack);
-            if !model.exists() {
-                downloads::fetch(catalog::SOURCE, pack, &dir, &AtomicBool::new(false), &|_| {}).unwrap();
-            }
-            model
-        })
-        .clone()
+    common::say(name, "Samantha", text, RATE).into_iter().map(|s| s as f32 / 32768.0).collect()
 }
 
 fn models() -> tinyasr::Models {
-    load(&english(), &Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models")).unwrap()
+    load(&model("en"), &helpers()).unwrap()
 }
 
-fn job(dictionary: &[(Option<&str>, &str)]) -> Job {
+fn entries(dictionary: &[(Option<&str>, &str)]) -> Vec<Entry> {
     let entry = |(i, (heard, write)): (usize, &(Option<&str>, &str))| Entry {
         id: i as u64,
         heard: heard.map(Into::into),
         write: write.to_string(),
     };
-    Job {
-        model: english(),
-        language: "en".into(),
-        dictionary: dictionary.iter().enumerate().map(entry).collect(),
-    }
+    dictionary.iter().enumerate().map(entry).collect()
 }
 
 fn recognize(models: &tinyasr::Models, dictionary: &[(Option<&str>, &str)], audio: &[f32]) -> String {
-    let mut recognizer = Recognizer::new(models, &job(dictionary), RATE).unwrap();
+    let mut recognizer = Recognizer::new(models, "en", &entries(dictionary)).unwrap();
     for block in audio.chunks(RATE as usize / 20) {
         recognizer.push(block);
     }
     recognizer.finish()
-}
-
-fn plain(text: &str) -> String {
-    let kept: String = text.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
-    kept.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]
@@ -74,7 +41,7 @@ fn text_appears_while_speaking_and_ends_up_right() {
     let said = "The quick brown fox jumps over the lazy dog. Tomorrow morning we are going to the market to buy some bread.";
     let audio = say("live", said);
     let models = models();
-    let mut recognizer = Recognizer::new(&models, &job(&[]), RATE).unwrap();
+    let mut recognizer = Recognizer::new(&models, "en", &[]).unwrap();
     let (mut first_text, started) = (None, Instant::now());
     for (i, block) in audio.chunks(RATE as usize / 20).enumerate() {
         if recognizer.push(block) && first_text.is_none() {
@@ -92,7 +59,7 @@ fn text_appears_while_speaking_and_ends_up_right() {
 #[test]
 fn silence_gives_no_text() {
     let models = models();
-    let mut recognizer = Recognizer::new(&models, &job(&[]), RATE).unwrap();
+    let mut recognizer = Recognizer::new(&models, "en", &[]).unwrap();
     recognizer.push(&vec![0.0; RATE as usize * 3]);
     assert_eq!(recognizer.finish(), "");
 }

@@ -3,6 +3,7 @@
 //! All of it happens on one thread, in the order things came in, so that a quick press and release cannot overtake
 //! each other while the microphone is still opening.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -13,8 +14,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::catalog;
 use crate::downloads;
-use crate::engine::{Engine, Job};
-use crate::store::Store;
+use crate::engine::{Choice, Engine, Job, Said};
+use crate::store::{Settings, Store};
 use crate::{Folders, pill, shortcut, system};
 
 /// A shorter press starts a dictation that runs until the next press; a longer one lasts as long as it is held.
@@ -48,8 +49,8 @@ pub enum Signal {
     /// The button in the window, or the menu.
     Toggle(Origin),
     Cancel,
-    /// The microphone went away. The text is what was recognized until then.
-    Lost { message: String, text: String },
+    /// The microphone went away. `said` is what was recognized until then.
+    Lost { message: String, said: Said },
 }
 
 pub struct Dictation(Sender<Signal>);
@@ -74,7 +75,6 @@ struct Active {
     /// When the shortcut went down, while it may still be held.
     pressed: Option<Instant>,
     began: Instant,
-    language: String,
 }
 
 struct Control {
@@ -102,10 +102,10 @@ impl Control {
                     self.end();
                     self.rest();
                 }
-                (Signal::Lost { message, text }, Some(_)) => {
+                (Signal::Lost { message, said }, Some(_)) => {
                     let Some(active) = self.end() else { continue };
                     // The user may be looking elsewhere by now: keep the text, but do not type it.
-                    self.remember(&active, &text);
+                    self.remember(&active, &said);
                     self.tell(&message, active.origin);
                 }
                 (Signal::Released(_) | Signal::Cancel | Signal::Lost { .. }, None) => {}
@@ -115,26 +115,20 @@ impl Control {
 
     fn begin(&mut self, origin: Origin, pressed: Option<Instant>) {
         let settings = self.app.state::<Store>().settings();
-        let models = &self.app.state::<Folders>().models;
-        let ready = settings.language.as_deref().and_then(|language| {
-            let model = downloads::path(models, catalog::pack_with(language)?);
-            let variant = settings.variants.get(language).map_or(language, String::as_str);
-            model.exists().then(|| Job { model, language: variant.into(), dictionary: settings.dictionary.clone() })
-        });
-        let Some(job) = ready else {
+        let choices = choices(&settings, &self.app.state::<Folders>().models);
+        if choices.is_empty() {
             // Nothing to listen with yet: show where to get it.
             crate::show_main(&self.app);
             _ = self.app.emit_to("main", "needs-language", ());
             return;
-        };
+        }
 
         self.show(Phase::Listening { origin });
-        let language = job.language.clone();
-        if let Err(e) = self.app.state::<Engine>().start(job) {
+        if let Err(e) = self.app.state::<Engine>().start(Job { choices, dictionary: settings.dictionary }) {
             return self.tell(&e, origin);
         }
         shortcut::listen_for_escape(&self.app, true);
-        self.active = Some(Active { origin, pressed, began: Instant::now(), language });
+        self.active = Some(Active { origin, pressed, began: Instant::now() });
     }
 
     /// Stops recording, without a word to the user.
@@ -146,11 +140,12 @@ impl Control {
     fn finish(&mut self) {
         let Some(active) = self.end() else { return };
         self.show(Phase::Finishing { origin: active.origin });
-        let text = match self.app.state::<Engine>().stop() {
-            Ok(text) => text,
+        let said = match self.app.state::<Engine>().stop() {
+            Ok(said) => said,
             Err(e) => return self.tell(&e, active.origin),
         };
-        self.remember(&active, &text);
+        self.remember(&active, &said);
+        let Said { text, language } = said;
         if text.is_empty() {
             return self.tell("Didn't catch that", active.origin);
         }
@@ -159,7 +154,7 @@ impl Control {
         }
 
         // Room for the next words, which may be dictated right after.
-        let text = if catalog::is_spaceless(&active.language) { text } else { text + " " };
+        let text = if catalog::is_spaceless(&language) { text } else { text + " " };
         let ours = self.app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
         if ours {
             _ = self.app.emit_to("main", "insert", &text);
@@ -175,17 +170,25 @@ impl Control {
         }
     }
 
-    fn remember(&self, active: &Active, text: &str) {
+    fn remember(&self, active: &Active, Said { text, language }: &Said) {
         if text.is_empty() {
             return;
         }
-        let words = if catalog::is_spaceless(&active.language) {
+        let words = if catalog::is_spaceless(language) {
             text.chars().filter(|c| c.is_alphanumeric()).count().div_ceil(2) // about two characters to a word
         } else {
             text.split_whitespace().count()
         };
         let seconds = active.began.elapsed().as_secs_f64();
-        if let Err(e) = self.app.state::<Store>().add_note(text, words as u64, seconds) {
+        let store = self.app.state::<Store>();
+        let kept = store.add_note(text, words as u64, seconds).and_then(|()| {
+            // The likeliest one the next time, too.
+            if store.settings().language.as_ref() == Some(language) {
+                return Ok(());
+            }
+            store.change(|s| s.language = Some(language.clone()))
+        });
+        if let Err(e) = kept {
             eprintln!("{e}");
         }
         crate::changed(&self.app);
@@ -227,5 +230,51 @@ impl Control {
                 then(&app);
             }
         });
+    }
+}
+
+/// The languages to listen for: the chosen one or, when it is to be detected, all that the user speaks. Only those whose
+/// model is in `models`, the likeliest first.
+fn choices(settings: &Settings, models: &Path) -> Vec<Choice> {
+    let choice = |language: &String| {
+        let model = downloads::path(models, catalog::pack_with(language)?);
+        let variant = settings.variants.get(language).unwrap_or(language).clone();
+        model.exists().then(|| Choice { language: language.clone(), variant, model })
+    };
+    let last = settings.language.iter();
+    if !settings.automatic {
+        return last.filter_map(choice).collect();
+    }
+    let spoken = settings.spoken.iter();
+    let known = last.filter(|l| settings.spoken.contains(*l));
+    known.chain(spoken.filter(|l| Some(*l) != settings.language.as_ref())).filter_map(choice).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_is_among_the_spoken_languages_that_are_here() {
+        let dir = std::env::temp_dir().join(format!("wren-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for pack in ["en-ru-uk", "ar"] {
+            std::fs::write(dir.join(format!("{pack}.tzf")), "").unwrap();
+        }
+        let mut settings = Settings {
+            language: Some("en".into()),
+            spoken: ["ar", "en", "fr"].map(String::from).into(),
+            ..Default::default()
+        };
+        settings.variants.insert("ar".into(), "ar-EG".into());
+        let listed = |s: &Settings| choices(s, &dir).into_iter().map(|c| c.variant).collect::<Vec<_>>();
+        assert_eq!(listed(&settings), ["en"]);
+        settings.automatic = true;
+        assert_eq!(listed(&settings), ["en", "ar-EG"]);
+        settings.language = Some("ar".into());
+        assert_eq!(listed(&settings), ["ar-EG", "en"]);
+        settings.language = Some("ru".into()); // here, but not spoken
+        assert_eq!(listed(&settings), ["ar-EG", "en"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

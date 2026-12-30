@@ -9,6 +9,7 @@ use tinyasr::{Models, Session};
 
 use crate::audio::{Input, Resampler, Source};
 use crate::dictionary::{self, Entry};
+use crate::language::{Detector, Heard};
 use crate::transcript::Transcript;
 
 /// Audio handed to the recognizer at a time, at least (s).
@@ -23,17 +24,36 @@ pub enum Update {
     Text(Transcript),
     /// Loudness of the last block, 0 to 1.
     Level { value: f32 },
+    /// The language that was detected.
+    Language { code: String },
     /// Nothing but digital silence is coming in.
     Silent,
-    /// The recording ended by itself. `text` is what was recognized until then.
-    Lost { message: String, text: String },
+    /// The recording ended by itself. `said` is what was recognized until then.
+    Lost { message: String, said: Said },
+}
+
+/// The result of a recording.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Said {
+    pub text: String,
+    /// The code of the language it is in.
+    pub language: String,
+}
+
+/// A language to recognize.
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub language: String,
+    /// The model's code for the dialect or script to write it in.
+    pub variant: String,
+    pub model: PathBuf,
 }
 
 /// What to recognize with.
 #[derive(Clone, Debug)]
 pub struct Job {
-    pub model: PathBuf,
-    pub language: String,
+    /// With more than one, the one that is spoken is detected. The first is taken when nothing can be told.
+    pub choices: Vec<Choice>,
     pub dictionary: Vec<Entry>,
 }
 
@@ -45,7 +65,7 @@ enum Command {
     /// Let go of the model, whose file is about to be removed.
     Forget(PathBuf),
     Start(Job, Reply<()>),
-    Stop(Reply<String>),
+    Stop(Reply<Said>),
     Cancel,
 }
 
@@ -54,7 +74,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `helpers` holds the voice detection and paragraph models, which every language uses.
+    /// `helpers` holds the small models that every language uses.
     pub fn spawn(helpers: &Path, notify: impl Fn(Update) + Send + 'static) -> Engine {
         let (commands, inbox) = channel();
         let helpers = helpers.to_owned();
@@ -79,7 +99,7 @@ impl Engine {
     }
 
     /// Closes the microphone and returns the final text.
-    pub fn stop(&self) -> Result<String, String> {
+    pub fn stop(&self) -> Result<Said, String> {
         self.ask(Command::Stop)
     }
 
@@ -106,23 +126,40 @@ pub fn load(model: &Path, helpers: &Path) -> Result<Models, String> {
 }
 
 fn run(helpers: &Path, inbox: &Receiver<Command>, notify: &impl Fn(Update)) {
-    let mut loaded: Option<(PathBuf, Models)> = None;
+    let mut loaded = None;
+    let mut detector = None;
     while let Ok(command) = inbox.recv() {
         match command {
             // A model that does not load is reported when it is needed.
             Command::Prepare(model) => _ = switch(&mut loaded, &model, helpers),
             Command::Forget(model) => _ = loaded.take_if(|(path, _)| *path == model),
-            Command::Start(job, reply) => match switch(&mut loaded, &job.model, helpers) {
-                Ok(models) => record(models, &job, inbox, reply, notify),
-                Err(e) => _ = reply.send(Err(e)),
-            },
+            Command::Start(job, reply) => {
+                if job.choices.len() > 1 && detector.is_none() {
+                    match Detector::load(helpers) {
+                        Ok(d) => detector = Some(d),
+                        Err(e) => {
+                            _ = reply.send(Err(e));
+                            continue;
+                        }
+                    }
+                }
+                match Take::open(inbox, notify) {
+                    Ok(take) => {
+                        _ = reply.send(Ok(()));
+                        record(take, &job, detector.as_ref(), &mut loaded, helpers, notify);
+                    }
+                    Err(e) => _ = reply.send(Err(e)),
+                }
+            }
             Command::Stop(reply) => _ = reply.send(Err("Nothing is being recorded.".into())),
             Command::Cancel => {}
         }
     }
 }
 
-fn switch<'a>(loaded: &'a mut Option<(PathBuf, Models)>, model: &Path, helpers: &Path) -> Result<&'a Models, String> {
+type Loaded = Option<(PathBuf, Models)>;
+
+fn switch<'a>(loaded: &'a mut Loaded, model: &Path, helpers: &Path) -> Result<&'a Models, String> {
     if loaded.as_ref().is_none_or(|(path, _)| path != model) {
         *loaded = None; // first, so that two are never in memory
         *loaded = Some((model.to_owned(), load(model, helpers)?));
@@ -140,70 +177,183 @@ fn open(sink: Sender<Input>) -> Result<Source, String> {
     Source::microphone(sink)
 }
 
-fn record(models: &Models, job: &Job, inbox: &Receiver<Command>, started: Reply<()>, notify: &impl Fn(Update)) {
-    let (sink, audio) = channel();
-    let opened = open(sink).and_then(|source| Ok((Recognizer::new(models, job, source.rate)?, source)));
-    let (mut recognizer, source) = match opened {
-        Ok(opened) => opened,
-        Err(e) => {
-            _ = started.send(Err(e));
-            return;
-        }
-    };
-    _ = started.send(Ok(()));
+/// One recording, from the open microphone to the end.
+struct Take<'a, N> {
+    source: Option<Source>,
+    audio: Receiver<Input>,
+    inbox: &'a Receiver<Command>,
+    notify: &'a N,
+    resampler: Resampler,
+    rate: f32,
+    /// Samples of complete silence so far; None once there was sound, or it was reported.
+    silence: Option<usize>,
+}
 
-    let block = (source.rate as f32 * BLOCK) as usize;
-    let mut silence = Some(0usize); // samples of it so far; None once there was sound, or it was reported
-    let mut samples = Vec::new();
-    let mut lost = None;
-    let stop = loop {
-        match inbox.try_recv() {
-            Ok(Command::Stop(reply)) => break Some(reply),
-            Ok(Command::Cancel) => return,
-            Ok(Command::Start(_, reply)) => _ = reply.send(Err("Already recording.".into())),
-            // The next recording loads what it needs.
-            Ok(Command::Prepare(_) | Command::Forget(_)) => {}
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return,
-        }
-        // Take all that is waiting, so that a slow moment is caught up with in one go.
-        let first = audio.recv_timeout(Duration::from_millis(50)).ok();
-        for input in first.into_iter().chain(audio.try_iter()) {
-            match input {
-                Input::Samples(s) => samples.extend(s),
-                Input::Lost(message) => lost = Some(message),
+enum Next {
+    /// More audio, at 16 kHz.
+    Audio(Vec<f32>),
+    /// The last of it.
+    Ended(Vec<f32>, End),
+    Cancelled,
+}
+
+enum End {
+    Stopped(Reply<Said>),
+    Lost(String),
+}
+
+impl<'a, N: Fn(Update)> Take<'a, N> {
+    fn open(inbox: &'a Receiver<Command>, notify: &'a N) -> Result<Take<'a, N>, String> {
+        let (sink, audio) = channel();
+        let source = open(sink)?;
+        Ok(Take {
+            resampler: Resampler::new(source.rate),
+            rate: source.rate as f32,
+            source: Some(source),
+            audio,
+            inbox,
+            notify,
+            silence: Some(0),
+        })
+    }
+
+    fn next(&mut self) -> Next {
+        let mut samples = Vec::new();
+        loop {
+            match self.inbox.try_recv() {
+                Ok(Command::Stop(reply)) => return self.end(samples, End::Stopped(reply)),
+                Ok(Command::Cancel) | Err(TryRecvError::Disconnected) => return Next::Cancelled,
+                Ok(Command::Start(_, reply)) => _ = reply.send(Err("Already recording.".into())),
+                // The next recording loads what it needs.
+                Ok(Command::Prepare(_) | Command::Forget(_)) | Err(TryRecvError::Empty) => {}
+            }
+            // Take all that is waiting, so that a slow moment is caught up with in one go.
+            let first = self.audio.recv_timeout(Duration::from_millis(50)).ok();
+            for input in first.into_iter().chain(self.audio.try_iter()) {
+                match input {
+                    Input::Samples(s) => samples.extend(s),
+                    Input::Lost(message) => return self.end(samples, End::Lost(message)),
+                }
+            }
+            if samples.len() as f32 >= BLOCK * self.rate {
+                break;
             }
         }
-        if lost.is_some() {
-            break None;
-        }
-        if samples.len() < block {
-            continue;
-        }
-        if let Some(n) = silence {
-            silence = samples.iter().all(|&s| s == 0.0).then_some(n + samples.len());
-            if n as f32 > SILENT_AFTER * source.rate as f32 && silence.is_some() {
-                notify(Update::Silent);
-                silence = None;
+        if let Some(n) = self.silence {
+            self.silence = samples.iter().all(|&s| s == 0.0).then_some(n + samples.len());
+            if n as f32 > SILENT_AFTER * self.rate && self.silence.is_some() {
+                (self.notify)(Update::Silent);
+                self.silence = None;
             }
         }
-        notify(Update::Level { value: level(&samples) });
-        if recognizer.push(&samples) {
+        (self.notify)(Update::Level { value: level(&samples) });
+        Next::Audio(self.resampler.push(&samples))
+    }
+
+    /// Closes the microphone.
+    fn end(&mut self, mut samples: Vec<f32>, end: End) -> Next {
+        self.source = None;
+        samples.extend(self.audio.try_iter().flat_map(|input| match input {
+            Input::Samples(s) => s,
+            Input::Lost(_) => Vec::new(),
+        }));
+        let mut audio = self.resampler.push(&samples);
+        audio.extend(self.resampler.finish());
+        Next::Ended(audio, end)
+    }
+}
+
+fn record<N: Fn(Update)>(
+    mut take: Take<N>,
+    job: &Job,
+    detector: Option<&Detector>,
+    loaded: &mut Loaded,
+    helpers: &Path,
+    notify: &N,
+) {
+    let detector = detector.filter(|_| job.choices.len() > 1);
+    let languages: Vec<&str> = job.choices.iter().map(|c| c.language.as_str()).collect();
+    let mut heard = Heard::default();
+    let mut end = None;
+    let mut choice = 0;
+
+    if let Some(detector) = detector {
+        while end.is_none() && !heard.enough(detector) {
+            match take.next() {
+                Next::Audio(audio) => heard.add(&audio),
+                Next::Ended(audio, how) => {
+                    heard.add(&audio);
+                    end = Some(how);
+                }
+                Next::Cancelled => return,
+            }
+        }
+        choice = detector.detect(&heard.audio, &languages).unwrap_or(0);
+        notify(Update::Language { code: languages[choice].into() });
+    }
+
+    // Until there has been plenty of speech, the first answer may still turn out wrong. Then it all starts over in the
+    // other language, from the audio that was kept.
+    let mut certain = detector.is_none();
+    loop {
+        let Choice { model, language, variant } = &job.choices[choice];
+        let mut recognizer = match switch(loaded, model, helpers).and_then(|m| Recognizer::new(m, variant, &job.dictionary))
+        {
+            Ok(recognizer) => recognizer,
+            Err(e) => {
+                return match end {
+                    Some(End::Stopped(reply)) => _ = reply.send(Err(e)),
+                    _ => notify(Update::Lost { message: e, said: Said::default() }),
+                };
+            }
+        };
+        if recognizer.push(&heard.audio) {
             notify(Update::Text(recognizer.text()));
         }
-        samples.clear();
-    };
 
-    drop(source);
-    samples.extend(audio.try_iter().flat_map(|input| match input {
-        Input::Samples(s) => s,
-        Input::Lost(_) => Vec::new(),
-    }));
-    recognizer.push(&samples);
-    let text = recognizer.finish();
-    match stop {
-        Some(reply) => _ = reply.send(Ok(text)),
-        None => notify(Update::Lost { message: lost.unwrap_or_default(), text }),
+        let other = loop {
+            if let Some(detector) = detector.filter(|_| !certain)
+                && (end.is_some() || heard.plenty(detector))
+            {
+                certain = true;
+                let now = detector.detect(&heard.audio, &languages).unwrap_or(choice);
+                if now != choice {
+                    break Some(now);
+                }
+            }
+            if certain {
+                heard = Heard::default();
+            }
+            if end.is_some() {
+                break None;
+            }
+            let audio = match take.next() {
+                Next::Audio(audio) => audio,
+                Next::Ended(audio, how) => {
+                    end = Some(how);
+                    audio
+                }
+                Next::Cancelled => return,
+            };
+            if !certain {
+                heard.add(&audio);
+            }
+            if recognizer.push(&audio) {
+                notify(Update::Text(recognizer.text()));
+            }
+        };
+
+        if let Some(other) = other {
+            choice = other;
+            notify(Update::Language { code: languages[choice].into() });
+            continue;
+        }
+        let said = Said { text: recognizer.finish(), language: language.clone() };
+        return match end {
+            Some(End::Stopped(reply)) => _ = reply.send(Ok(said)),
+            Some(End::Lost(message)) => notify(Update::Lost { message, said }),
+            None => {}
+        };
     }
 }
 
@@ -213,9 +363,8 @@ fn level(samples: &[f32]) -> f32 {
     ((10.0 * power.max(1e-10).log10() + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
-/// Audio at any rate in, text out.
+/// Audio at 16 kHz in, text out.
 pub struct Recognizer<'m> {
-    resampler: Resampler,
     session: Session<'m>,
     transcript: Transcript,
     dictionary: Vec<Entry>,
@@ -223,23 +372,22 @@ pub struct Recognizer<'m> {
 }
 
 impl<'m> Recognizer<'m> {
-    pub fn new(models: &'m Models, job: &Job, rate: u32) -> Result<Recognizer<'m>, String> {
-        let mut session = Session::new(models, &job.language, Default::default())?;
+    pub fn new(models: &'m Models, language: &str, dictionary: &[Entry]) -> Result<Recognizer<'m>, String> {
+        let mut session = Session::new(models, language, Default::default())?;
         // The library takes the first few dozen; the newest entries matter most.
-        let phrases: Vec<&str> = job.dictionary.iter().rev().map(Entry::spoken).collect();
+        let phrases: Vec<&str> = dictionary.iter().rev().map(Entry::spoken).collect();
         session.set_context_phrases(&phrases, tinyasr::DEFAULT_CONTEXT_SCORE);
         Ok(Recognizer {
-            resampler: Resampler::new(rate),
             session,
             transcript: Transcript::default(),
-            dictionary: job.dictionary.clone(),
-            language: job.language.clone(),
+            dictionary: dictionary.to_vec(),
+            language: language.into(),
         })
     }
 
     /// Whether the text changed.
-    pub fn push(&mut self, samples: &[f32]) -> bool {
-        let events = self.session.push(&self.resampler.push(samples));
+    pub fn push(&mut self, audio: &[f32]) -> bool {
+        let events = self.session.push(audio);
         let before = self.transcript.clone();
         self.transcript.apply(events);
         self.transcript != before
@@ -254,8 +402,7 @@ impl<'m> Recognizer<'m> {
     }
 
     pub fn finish(mut self) -> String {
-        let mut events = self.session.push(&self.resampler.finish());
-        events.extend(self.session.finish());
+        let events = self.session.finish();
         self.transcript.apply(events);
         end_sentence(self.text().settled, &self.language)
     }

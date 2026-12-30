@@ -1,6 +1,6 @@
 //! What Wren remembers between runs, as plain JSON files in the app's data folder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -17,8 +17,12 @@ const NOTES: usize = 500;
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub onboarded: bool,
-    /// A language code from the catalog. Its model may not be downloaded yet.
+    /// The language to dictate in, or the last one detected: a code from the catalog. Its model may not be here yet.
     pub language: Option<String>,
+    /// Detect the language, among those the user speaks.
+    pub automatic: bool,
+    /// The languages the user speaks. A model may come with others that they do not.
+    pub spoken: BTreeSet<String>,
     /// The dialect or script to use, for languages where the user has chosen one.
     pub variants: BTreeMap<String, String>,
     pub shortcut: String,
@@ -31,6 +35,8 @@ impl Default for Settings {
         Settings {
             onboarded: false,
             language: None,
+            automatic: false,
+            spoken: BTreeSet::new(),
             variants: BTreeMap::new(),
             shortcut: "Alt+Shift+Space".into(),
             keep_history: true,
