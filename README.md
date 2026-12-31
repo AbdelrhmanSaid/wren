@@ -71,3 +71,8 @@ CI runs `cargo test` on every push to `master` and every pull request.
 The speech tests use the macOS `say` command and download the English and Arabic models on the first run. To try a
 debug build without speaking, set `WREN_PCM` to a file of raw 16-bit mono 48 kHz audio; it is played in place of the
 microphone.
+
+## License
+
+Wren is under the [MIT License](LICENSE). The copy of TinyASR in `src-tauri/vendor/tinyasr` keeps its own,
+[Apache 2.0](src-tauri/vendor/tinyasr/LICENSE).
