@@ -21,7 +21,7 @@ use std::time::Instant;
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, path::BaseDirectory};
+use tauri::{ActivationPolicy, AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, path::BaseDirectory};
 use tauri_plugin_autostart::ManagerExt as _;
 
 use catalog::Pack;
@@ -83,8 +83,14 @@ fn changed(app: &AppHandle) {
     _ = app.emit_to("main", "changed", ());
 }
 
+/// Wren is in the Dock and in ⌘Tab only while its window is open. Otherwise it is just in the menu bar.
+fn show_in_dock(app: &AppHandle, shown: bool) {
+    _ = app.set_activation_policy(if shown { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        show_in_dock(app, true);
         _ = window.show();
         _ = window.unminimize();
         _ = window.set_focus();
@@ -493,7 +499,9 @@ pub fn run() {
             updates::watch(app);
 
             // Started with the computer, it waits quietly in the menu bar.
-            if !(settings.onboarded && std::env::args().any(|a| a == "--hidden")) {
+            if settings.onboarded && std::env::args().any(|a| a == "--hidden") {
+                show_in_dock(app, false);
+            } else {
                 show_main(app);
             }
             Ok(())
@@ -503,6 +511,7 @@ pub fn run() {
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, window.label()) {
                 api.prevent_close();
                 _ = window.hide();
+                show_in_dock(window.app_handle(), false);
                 system::step_back(window.app_handle());
             }
         })
