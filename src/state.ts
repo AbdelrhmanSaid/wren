@@ -92,6 +92,11 @@ export async function connect() {
   await Promise.all([
     listen("changed", refresh),
     listen("needs-language", () => (page.value = "languages")),
+    listen("see-update", () => (page.value = "settings")),
+    listen<number>("updating", ({ payload }) => {
+      const now = snapshot.value;
+      if (now?.newVersion) snapshot.value = { ...now, newVersion: { ...now.newVersion, part: payload } };
+    }),
     listen<{ id: string; received: number }>("progress", ({ payload }) => {
       const now = snapshot.value;
       if (!now) return;

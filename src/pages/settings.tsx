@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { backend } from "../backend";
-import { Icon, ShortcutPicker, Sure, Switch } from "../parts";
+import { Bar, Icon, ShortcutPicker, Sure, Switch } from "../parts";
 import { attempt, history, refresh, snapshot } from "../state";
 
 export function Settings() {
@@ -34,6 +34,7 @@ export function Settings() {
             change={(on) => attempt(() => backend.setKeepHistory(on))}
           />
         </Setting>
+        <Version />
       </section>
       <section class="settings">
         <h2>Permissions</h2>
@@ -45,6 +46,45 @@ export function Settings() {
         </Setting>
       </section>
     </>
+  );
+}
+
+/** The version in use, and the way to a newer one. */
+function Version() {
+  const { version, newVersion } = snapshot.value!;
+  const [looking, setLooking] = useState(false);
+  const [looked, setLooked] = useState(false);
+  const look = async () => {
+    setLooking(true);
+    setLooked(await attempt(backend.lookForUpdate));
+    setLooking(false);
+  };
+  if (!newVersion) {
+    return (
+      <Setting name="Version" about={looked ? `Wren ${version} is the latest.` : `Wren ${version}`}>
+        <button class="soft" disabled={looking} onClick={look}>
+          {looking ? "Checking…" : "Check for updates"}
+        </button>
+      </Setting>
+    );
+  }
+  const { version: next, part } = newVersion;
+  const about =
+    part === null
+      ? `Wren ${next} is available. You have ${version}.`
+      : part < 1
+        ? `Downloading Wren ${next}.`
+        : `Installing Wren ${next}. It restarts by itself.`;
+  return (
+    <Setting name="Version" about={about}>
+      {part === null ? (
+        <button class="main" onClick={() => attempt(backend.installUpdate)}>
+          Update and restart
+        </button>
+      ) : (
+        <Bar label={`Downloading Wren ${next}`} part={part} />
+      )}
+    </Setting>
   );
 }
 

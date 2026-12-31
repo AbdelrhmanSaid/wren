@@ -45,6 +45,11 @@ function Main() {
             {pages[name][0]}
           </button>
         ))}
+        {snapshot.value!.newVersion && (
+          <button class="new-version" onClick={() => (page.value = "settings")}>
+            Update available
+          </button>
+        )}
         <Switcher />
       </nav>
       <main key={page.value}>

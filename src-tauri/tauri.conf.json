@@ -50,5 +50,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/AbdelrhmanSaid/wren/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc3RjhCOEIxQjQxMzFEQTgKUldTb0hSTzBzYmo0ZDFwb1lmazFUelJPSTY4b1ZBTzR3MzkrRXprWTNtVXpYOHpFa3RJbzFvOSsK",
+      "requireSignedVersion": true
+    }
   }
 }

@@ -329,6 +329,16 @@ nav button[aria-current] {
   background: var(--tint);
 }
 
+nav .new-version {
+  margin-left: auto;
+  color: var(--ink);
+  background: var(--tint);
+}
+
+.new-version + .switcher {
+  margin-left: 0;
+}
+
 .switcher {
   position: relative;
   z-index: 1;

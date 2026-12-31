@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -53,20 +53,33 @@ pub enum Signal {
     Lost { message: String, said: Said },
 }
 
-pub struct Dictation(Sender<Signal>);
+pub struct Dictation {
+    signals: Sender<Signal>,
+    /// From the first word until the text is where it belongs.
+    busy: Arc<AtomicBool>,
+}
 
 impl Dictation {
     pub fn spawn(app: AppHandle) -> Dictation {
         let (signals, inbox) = channel();
+        let busy = Arc::new(AtomicBool::new(false));
+        let control = Control { app, active: None, busy: busy.clone(), shown: Default::default() };
         std::thread::Builder::new()
             .name("dictation".into())
-            .spawn(move || Control { app, active: None, shown: Default::default() }.run(&inbox))
+            .spawn(move || control.run(&inbox))
             .expect("the system can start a thread");
-        Dictation(signals)
+        Dictation { signals, busy }
     }
 
     pub fn send(&self, signal: Signal) {
-        _ = self.0.send(signal);
+        _ = self.signals.send(signal);
+    }
+
+    /// Returns once nothing is being dictated.
+    pub fn wait(&self) {
+        while self.busy.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -80,13 +93,17 @@ struct Active {
 struct Control {
     app: AppHandle,
     active: Option<Active>,
+    busy: Arc<AtomicBool>,
     /// Counts what the pill has shown, so that a late "hide" does not hide something newer.
     shown: Arc<AtomicU64>,
 }
 
 impl Control {
     fn run(mut self, inbox: &Receiver<Signal>) {
-        while let Ok(signal) = inbox.recv() {
+        loop {
+            self.busy.store(self.active.is_some(), Ordering::Relaxed);
+            let Ok(signal) = inbox.recv() else { return };
+            self.busy.store(true, Ordering::Relaxed);
             match (signal, &mut self.active) {
                 (Signal::Pressed(at), None) => self.begin(Origin::Shortcut, Some(at)),
                 (Signal::Pressed(_), Some(_)) => self.finish(),

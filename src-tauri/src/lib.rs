@@ -10,6 +10,7 @@ mod shortcut;
 pub mod store;
 mod system;
 pub mod transcript;
+mod updates;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use dictionary::Entry;
 use engine::{Engine, Update};
 use store::{History, Settings, Store};
 use system::Access;
+use updates::{NewVersion, Updates};
 
 pub struct Folders {
     /// Downloaded speech models.
@@ -48,6 +50,8 @@ struct Download {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    version: String,
+    new_version: Option<NewVersion>,
     settings: Settings,
     shortcut_works: bool,
     autostart: bool,
@@ -103,10 +107,18 @@ fn prepare(app: &AppHandle) {
 // Commands that wait for a file, a dialog or another thread are `async`, so that they do not hold up the window.
 
 #[tauri::command(async)]
-fn snapshot(app: AppHandle, store: State<Store>, folders: State<Folders>, running: State<Downloads>) -> Snapshot {
+fn snapshot(
+    app: AppHandle,
+    store: State<Store>,
+    folders: State<Folders>,
+    running: State<Downloads>,
+    updates: State<Updates>,
+) -> Snapshot {
     let settings = store.settings();
     let running = running.0.lock().unwrap();
     Snapshot {
+        version: app.package_info().version.to_string(),
+        new_version: updates.new_version(),
         shortcut_works: shortcut::is_registered(&app, &settings.shortcut),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         microphone: system::microphone(),
@@ -360,6 +372,16 @@ fn finish_onboarding(app: AppHandle, store: State<Store>) -> Result<(), String> 
 }
 
 #[tauri::command]
+async fn look_for_update(app: AppHandle) -> Result<(), String> {
+    updates::look(&app).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updates::install(&app).await
+}
+
+#[tauri::command]
 fn toggle_dictation(dictation: State<Dictation>) {
     dictation.send(Signal::Toggle(Origin::Window));
 }
@@ -384,16 +406,20 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         languages.append(&CheckMenuItem::with_id(app, id, language.name, true, chosen, None::<&str>)?)?;
     }
     languages.set_enabled(installed().next().is_some())?;
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[
             &MenuItem::with_id(app, "open", "Open Wren", true, None::<&str>)?,
             &MenuItem::with_id(app, "dictate", "Start or Stop Dictating", true, None::<&str>)?,
             &languages,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit Wren", true, None::<&str>)?,
         ],
-    )
+    )?;
+    if let Some(new) = app.state::<Updates>().new_version() {
+        menu.append(&MenuItem::with_id(app, "update", format!("Update to {}…", new.version), true, None::<&str>)?)?;
+    }
+    menu.append(&MenuItem::with_id(app, "quit", "Quit Wren", true, None::<&str>)?)?;
+    Ok(menu)
 }
 
 fn update_menu(app: &AppHandle) {
@@ -409,6 +435,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_nspanel::init())
         .plugin(shortcut::plugin())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().args(["--hidden"]).build())
         .setup(|app| {
             let app = app.handle();
@@ -418,6 +445,7 @@ pub fn run() {
             downloads::clean(&models);
             app.manage(Folders { models });
             app.manage(Downloads::default());
+            app.manage(Updates::default());
 
             let updates = app.clone();
             let helpers = app.path().resolve("models", BaseDirectory::Resource)?;
@@ -449,6 +477,10 @@ pub fn run() {
                             set_automatic(app.clone(), app.state(), app.state(), on)
                         });
                     }
+                    "update" => {
+                        show_main(app);
+                        _ = app.emit_to("main", "see-update", ());
+                    }
                     "quit" => app.exit(0),
                     id => {
                         if let Some(code) = id.strip_prefix("language:") {
@@ -458,6 +490,7 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+            updates::watch(app);
 
             // Started with the computer, it waits quietly in the menu bar.
             if !(settings.onboarded && std::env::args().any(|a| a == "--hidden")) {
@@ -494,6 +527,8 @@ pub fn run() {
             allow_microphone,
             allow_typing,
             finish_onboarding,
+            look_for_update,
+            install_update,
             toggle_dictation,
             cancel_dictation
         ])

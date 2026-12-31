@@ -27,6 +27,9 @@ export interface Pack {
 }
 
 export interface Snapshot {
+  version: string;
+  /** A version to update to. `part` is how much of it has arrived, from 0 to 1, while it is being installed. */
+  newVersion: { version: string; part: number | null } | null;
   settings: {
     onboarded: boolean;
     language: string | null;
@@ -88,6 +91,9 @@ export const backend = {
   allowMicrophone: () => invoke<void>("allow_microphone"),
   allowTyping: () => invoke<void>("allow_typing"),
   finishOnboarding: () => invoke<void>("finish_onboarding"),
+  lookForUpdate: () => invoke<void>("look_for_update"),
+  /** Restarts Wren when it is done. */
+  installUpdate: () => invoke<void>("install_update"),
   toggleDictation: () => invoke<void>("toggle_dictation"),
   cancelDictation: () => invoke<void>("cancel_dictation"),
 };

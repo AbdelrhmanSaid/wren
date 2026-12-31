@@ -191,12 +191,15 @@ export const megabytes = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;
 
 export function Progress({ choice }: { choice: Choice }) {
   const { bytes, received } = choice.pack;
-  const part = Math.min(1, (received ?? 0) / bytes);
+  return <Bar label={`Downloading ${choice.language.name}`} part={Math.min(1, (received ?? 0) / bytes)} />;
+}
+
+export function Bar({ label, part }: { label: string; part: number }) {
   return (
     <span
       class="progress"
       role="progressbar"
-      aria-label={`Downloading ${choice.language.name}`}
+      aria-label={label}
       aria-valuenow={Math.round(part * 100)}
       aria-valuemin={0}
       aria-valuemax={100}
