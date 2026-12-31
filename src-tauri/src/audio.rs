@@ -53,9 +53,12 @@ impl Source {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         let pcm: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
         std::thread::spawn(move || {
+            let mut due = std::time::Instant::now();
             for block in pcm.chunks(rate as usize / 50) {
                 sink(Input::Samples(block.to_vec()));
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                // Sleeping takes longer than asked, so go by the clock: otherwise the delays add up.
+                due += std::time::Duration::from_millis(20);
+                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
             }
         });
         Ok(Source { rate, _stream: None })
