@@ -195,7 +195,8 @@ fn press(key: u16, down: bool) -> Option<CFRetained<CGEvent>> {
 
 fn press_paste(key: u16) -> Option<()> {
     for down in [true, false] {
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&press(key, down)?));
+        let event = press(key, down)?;
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
         std::thread::sleep(Duration::from_millis(15));
     }
     Some(())
