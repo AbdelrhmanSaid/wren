@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { backend } from "../backend";
+import { backend, type Microphone } from "../backend";
 import { Bar, Icon, ShortcutPicker, Sure, Switch } from "../parts";
 import { attempt, history, refresh, snapshot } from "../state";
 
@@ -19,6 +19,7 @@ export function Settings() {
         >
           <ShortcutPicker shortcut={settings.shortcut} />
         </Setting>
+        <MicrophoneSetting />
         <Setting name="Open at login" about="Wren waits in the menu bar.">
           <Switch on={autostart} label="Open at login" change={(on) => attempt(() => backend.setAutostart(on))} />
         </Setting>
@@ -46,6 +47,45 @@ export function Settings() {
         </Setting>
       </section>
     </>
+  );
+}
+
+function MicrophoneSetting() {
+  const chosen = snapshot.value!.settings.microphone;
+  const [connected, setConnected] = useState<Microphone[] | null>(null);
+  useEffect(() => {
+    const look = () => attempt(async () => setConnected(await backend.microphones()));
+    look();
+    // One may be plugged in while Wren is in the background.
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  const away = chosen !== null && connected !== null && !connected.some((m) => m.id === chosen.id);
+  const listed = [...(connected ?? []), ...(chosen && (away || !connected) ? [chosen] : [])];
+  return (
+    <Setting
+      name="Microphone"
+      about={away ? "Not connected. Until it is, Wren uses the one chosen in macOS." : "The one Wren listens to."}
+    >
+      <label class="variant">
+        <select
+          aria-label="Microphone"
+          value={chosen?.id ?? ""}
+          onChange={(e) => {
+            const microphone = listed.find((m) => m.id === e.currentTarget.value) ?? null;
+            attempt(() => backend.setMicrophone(microphone));
+          }}
+        >
+          <option value="">Same as macOS</option>
+          {listed.map(({ id, name }) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <Icon name="down" />
+      </label>
+    </Setting>
   );
 }
 

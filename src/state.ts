@@ -130,9 +130,15 @@ export async function connect() {
   await refresh();
 }
 
-function insert(text: string) {
+async function insert(text: string) {
   const field = document.activeElement;
-  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) return;
+  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) {
+    // Nowhere to put it. The history lists it; without one, it would be gone.
+    if (!snapshot.value?.settings.keepHistory && (await attempt(backend.copyLast))) {
+      problem.value = "What you said was copied. Press ⌘V to paste it.";
+    }
+    return;
+  }
   field.setRangeText(text, field.selectionStart ?? 0, field.selectionEnd ?? 0, "end");
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }

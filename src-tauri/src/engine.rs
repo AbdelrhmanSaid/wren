@@ -55,6 +55,8 @@ pub struct Job {
     /// With more than one, the one that is spoken is detected. The first is taken when nothing can be told.
     pub choices: Vec<Choice>,
     pub dictionary: Vec<Entry>,
+    /// The id of the microphone to use, if it is connected. Otherwise the default one is used.
+    pub microphone: Option<String>,
 }
 
 type Reply<T> = Sender<Result<T, String>>;
@@ -143,7 +145,7 @@ fn run(helpers: &Path, inbox: &Receiver<Command>, notify: &impl Fn(Update)) {
                         }
                     }
                 }
-                match Take::open(inbox, notify) {
+                match Take::open(job.microphone.as_deref(), inbox, notify) {
                     Ok(take) => {
                         _ = reply.send(Ok(()));
                         record(take, &job, detector.as_ref(), &mut loaded, helpers, notify);
@@ -167,14 +169,14 @@ fn switch<'a>(loaded: &'a mut Loaded, model: &Path, helpers: &Path) -> Result<&'
     Ok(&loaded.as_ref().expect("it was just loaded").1)
 }
 
-fn open(sink: Sender<Input>) -> Result<Source, String> {
+fn open(microphone: Option<&str>, sink: Sender<Input>) -> Result<Source, String> {
     let sink = move |input| _ = sink.send(input);
     // Debug builds: WREN_PCM=file (16-bit mono, 48 kHz) stands in for the microphone.
     #[cfg(debug_assertions)]
     if let Ok(path) = std::env::var("WREN_PCM") {
         return Source::raw_file(&path, 48_000, sink);
     }
-    Source::microphone(sink)
+    Source::microphone(microphone, sink)
 }
 
 /// One recording, from the open microphone to the end.
@@ -203,9 +205,9 @@ enum End {
 }
 
 impl<'a, N: Fn(Update)> Take<'a, N> {
-    fn open(inbox: &'a Receiver<Command>, notify: &'a N) -> Result<Take<'a, N>, String> {
+    fn open(microphone: Option<&str>, inbox: &'a Receiver<Command>, notify: &'a N) -> Result<Take<'a, N>, String> {
         let (sink, audio) = channel();
-        let source = open(sink)?;
+        let source = open(microphone, sink)?;
         Ok(Take {
             resampler: Resampler::new(source.rate),
             rate: source.rate as f32,
@@ -295,6 +297,8 @@ fn record<N: Fn(Update)>(
     // Until there has been plenty of speech, the first answer may still turn out wrong. Then it all starts over in the
     // other language, from the audio that was kept.
     let mut certain = detector.is_none();
+    // What the first language made of it, in case the other one cannot be used.
+    let mut before = Said::default();
     loop {
         let Choice { model, language, variant } = &job.choices[choice];
         let mut recognizer = match switch(loaded, model, helpers).and_then(|m| Recognizer::new(m, variant, &job.dictionary))
@@ -302,8 +306,8 @@ fn record<N: Fn(Update)>(
             Ok(recognizer) => recognizer,
             Err(e) => {
                 return match end {
-                    Some(End::Stopped(reply)) => _ = reply.send(Err(e)),
-                    _ => notify(Update::Lost { message: e, said: Said::default() }),
+                    Some(End::Stopped(reply)) => _ = reply.send(if before.text.is_empty() { Err(e) } else { Ok(before) }),
+                    _ => notify(Update::Lost { message: e, said: before }),
                 };
             }
         };
@@ -344,6 +348,7 @@ fn record<N: Fn(Update)>(
         };
 
         if let Some(other) = other {
+            before = Said { text: recognizer.finish(), language: language.clone() };
             choice = other;
             notify(Update::Language { code: languages[choice].into() });
             continue;

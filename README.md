@@ -8,6 +8,7 @@ Hold a shortcut, talk, and the text lands wherever the cursor is. Speech is reco
   window or the menu bar
 - A dictionary for names, short forms and long phrases
 - A history of what was said, kept on this Mac, which can be turned off
+- Text that cannot be typed is copied instead, and the menu bar can copy the last dictation again, also without a history
 
 ## Install
 
@@ -56,6 +57,8 @@ In `src-tauri/src`:
 - `engine.rs`, `audio.rs`, `transcript.rs`: the recognizer, the microphone, and the text built from the two
 - `language.rs`: detecting the spoken language. It is decided after 2 seconds of speech and checked once more after 8
   or at the end; if that changes it, the text starts over from the kept audio
+- `clipboard.rs`: lending the clipboard to a paste. The old content comes back once the app has read the text; if no app
+  reads it within 3 seconds, the text stays on the clipboard and the pill says so
 - `dictionary.rs`, `store.rs`: the user's words, settings and history, stored as JSON in
   `~/Library/Application Support/dev.redot.wren`
 - `catalog.rs`, `downloads.rs`: the languages, and fetching their models

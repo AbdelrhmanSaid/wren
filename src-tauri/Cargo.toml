@@ -36,6 +36,11 @@ ureq = "3"
 [dev-dependencies]
 hound = "3"
 
+# macOS delivers what this one waits for on the main thread, which the usual test runner keeps to itself.
+[[test]]
+name = "clipboard"
+harness = false
+
 # Speech recognition is far too slow for live audio without optimizations.
 [profile.dev.package.tinyasr]
 opt-level = 3

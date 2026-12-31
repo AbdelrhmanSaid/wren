@@ -21,7 +21,7 @@ fn dictate(audio: &[i16], languages: &[&str]) -> (Said, Vec<String>) {
     let (sender, updates) = channel();
     let engine = Engine::spawn(&helpers(), move |update| _ = sender.send(update));
     let choice = |l: &&str| Choice { language: l.to_string(), variant: l.to_string(), model: model(l) };
-    engine.start(Job { choices: languages.iter().map(choice).collect(), dictionary: vec![] }).unwrap();
+    engine.start(Job { choices: languages.iter().map(choice).collect(), dictionary: vec![], microphone: None }).unwrap();
     std::thread::sleep(Duration::from_secs_f32(audio.len() as f32 / RATE as f32 * 1.12 + 0.3));
     let said = engine.stop().unwrap();
     std::fs::remove_file(file).unwrap();

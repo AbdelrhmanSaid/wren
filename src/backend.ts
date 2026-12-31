@@ -9,6 +9,11 @@ export interface Entry {
   write: string;
 }
 
+export interface Microphone {
+  id: string;
+  name: string;
+}
+
 export interface Language {
   code: string;
   name: string;
@@ -37,6 +42,8 @@ export interface Snapshot {
     spoken: string[];
     variants: Record<string, string>;
     shortcut: string;
+    /** The microphone to use while it is connected. Null for the one chosen in macOS. */
+    microphone: Microphone | null;
     keepHistory: boolean;
     dictionary: Entry[];
   };
@@ -84,6 +91,8 @@ export const backend = {
   removeEntry: (id: number) => invoke<void>("remove_entry", { id }),
   setShortcut: (shortcut: string) => invoke<void>("set_shortcut", { shortcut }),
   pauseShortcut: (paused: boolean) => invoke<void>("pause_shortcut", { paused }),
+  microphones: () => invoke<Microphone[]>("microphones"),
+  setMicrophone: (microphone: Microphone | null) => invoke<void>("set_microphone", { microphone }),
   setKeepHistory: (keep: boolean) => invoke<void>("set_keep_history", { keep }),
   removeNote: (id: number) => invoke<void>("remove_note", { id }),
   clearHistory: () => invoke<void>("clear_history"),
@@ -96,4 +105,5 @@ export const backend = {
   installUpdate: () => invoke<void>("install_update"),
   toggleDictation: () => invoke<void>("toggle_dictation"),
   cancelDictation: () => invoke<void>("cancel_dictation"),
+  copyLast: () => invoke<void>("copy_last"),
 };

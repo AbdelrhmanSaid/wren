@@ -4,12 +4,28 @@ use std::f64::consts::PI;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Data, ErrorKind, FromSample, SampleFormat, SizedSample};
+use serde::{Deserialize, Serialize};
 
 pub enum Input {
     /// Mono samples at the source's own rate.
     Samples(Vec<f32>),
     /// The source stopped working; nothing more will come.
     Lost(String),
+}
+
+/// A microphone, as macOS knows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphones that are connected.
+pub fn microphones() -> Vec<Microphone> {
+    let named = |device: cpal::Device| {
+        Some(Microphone { id: device.id().ok()?.id().into(), name: device.description().ok()?.name().into() })
+    };
+    cpal::default_host().input_devices().map(|devices| devices.filter_map(named).collect()).unwrap_or_default()
 }
 
 /// A running input. Dropping it closes the microphone.
@@ -19,10 +35,15 @@ pub struct Source {
 }
 
 impl Source {
-    /// Opens the default microphone. `sink` runs on the audio thread.
-    pub fn microphone(sink: impl Fn(Input) + Send + Clone + 'static) -> Result<Source, String> {
-        let device = cpal::default_host()
-            .default_input_device()
+    /// Opens the microphone with the id `wanted`, or the default one if there is none like that. `sink` runs on the
+    /// audio thread.
+    pub fn microphone(wanted: Option<&str>, sink: impl Fn(Input) + Send + Clone + 'static) -> Result<Source, String> {
+        let host = cpal::default_host();
+        let chosen = wanted.and_then(|wanted| {
+            host.input_devices().ok()?.find(|device| device.id().is_ok_and(|id| id.id() == wanted))
+        });
+        let device = chosen
+            .or_else(|| host.default_input_device())
             .ok_or("No microphone found. Connect one and try again.")?;
         let config = device.default_input_config().map_err(describe)?;
         let (format, rate, channels) = (config.sample_format(), config.sample_rate(), config.channels() as usize);

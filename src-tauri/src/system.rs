@@ -1,22 +1,24 @@
 //! What macOS has to allow, and typing into other apps.
 
+use std::sync::Mutex;
 use std::sync::mpsc::channel;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
-use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2_app_kit::{NSApplication, NSEvent, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
+use objc2_app_kit::{NSApplication, NSEvent};
 use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
-use objc2_foundation::{NSArray, NSString};
 use serde::Serialize;
 use tauri::AppHandle;
+
+use crate::clipboard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +73,7 @@ pub fn open_settings(pane: &str) {
 
 /// Makes the app the user was in before active again. Our windows that are open stay as they are.
 pub fn step_back(app: &AppHandle) {
-    let on_main = |app: &AppHandle, act: fn(&NSApplication)| {
+    let later = |app: &AppHandle, act: fn(&NSApplication)| {
         _ = app.run_on_main_thread(move || {
             if let Some(main) = MainThreadMarker::new() {
                 act(&NSApplication::sharedApplication(main));
@@ -79,60 +81,39 @@ pub fn step_back(app: &AppHandle) {
         });
     };
     // Hiding is what hands over to the previous app, but a hidden app cannot show the pill.
-    on_main(app, |ns| ns.hide(None));
+    later(app, |ns| ns.hide(None));
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(150));
-        on_main(&app, |ns| ns.unhideWithoutActivation());
+        later(&app, |ns| ns.unhideWithoutActivation());
     });
 }
 
-type Saved = Vec<Retained<NSPasteboardItem>>;
+/// How long an app may take to read the text that is pasted into it.
+const PATIENCE: Duration = Duration::from_secs(3);
 
-/// Replaces what is on the clipboard, and returns the clipboard's new version.
-fn put(text: &str, passing: bool) -> isize {
-    let board = NSPasteboard::generalPasteboard();
-    board.clearContents();
-    let item = NSPasteboardItem::new();
-    // SAFETY: a constant of the framework.
-    item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
-    if passing {
-        // Clipboard managers leave out what is marked like this (nspasteboard.org).
-        item.setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.TransientType"));
+/// The last paste, until the clipboard has its own content back.
+static PASTING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// Returns once the clipboard is not lent to a paste any more. Not for the main thread.
+pub fn settle() {
+    let pasting = PASTING.lock().unwrap().take();
+    if let Some(pasting) = pasting {
+        _ = pasting.join();
     }
-    write(vec![item]);
-    board.changeCount()
-}
-
-fn write(items: Saved) {
-    let items: Vec<_> = items.into_iter().map(objc2::runtime::ProtocolObject::from_retained).collect();
-    NSPasteboard::generalPasteboard().writeObjects(&NSArray::from_retained_slice(&items));
-}
-
-/// A copy of everything on the clipboard: the originals are gone once something else is put there.
-fn save() -> Saved {
-    let items = NSPasteboard::generalPasteboard().pasteboardItems();
-    let copy = |item: Retained<NSPasteboardItem>| {
-        let copy = NSPasteboardItem::new();
-        for kind in item.types().iter() {
-            if let Some(data) = item.dataForType(&kind) {
-                copy.setData_forType(&data, &kind);
-            }
-        }
-        copy
-    };
-    items.map(|items| items.to_vec().into_iter().map(copy).collect()).unwrap_or_default()
 }
 
 pub fn copy(app: &AppHandle, text: &str) {
     let text = text.to_owned();
-    _ = app.run_on_main_thread(move || _ = put(&text, false));
+    _ = app.run_on_main_thread(move || clipboard::put(&text));
 }
 
 /// Types `text` where the cursor is, by pasting it: that works in nearly every app, at any length and in any script.
-/// The clipboard gets back what it had. Not for the main thread, as it waits.
-pub fn type_text(app: &AppHandle, text: &str) -> Result<(), String> {
-    let failed = || "The text could not be typed. It is in Wren's history.".to_string();
+/// The clipboard gets back what it had once the app has read the text. If none reads it, the text stays there and
+/// `unread` runs. False if the keys could not be pressed. Not for the main thread, as it waits.
+pub fn type_text(app: &AppHandle, text: &str, unread: impl FnOnce() + Send + 'static) -> bool {
+    // A slow app may still be about to read the text before this one.
+    settle();
 
     // The shortcut may still be held down, and its keys would turn ⌘V into something else.
     let patience = Instant::now() + Duration::from_secs(2);
@@ -144,32 +125,32 @@ pub fn type_text(app: &AppHandle, text: &str) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    let (sender, receiver) = channel();
     let owned = text.to_owned();
-    app.run_on_main_thread(move || {
-        SAVED.with(|saved| *saved.borrow_mut() = save());
-        _ = sender.send((put(&owned, true), paste_key()));
-    })
-    .map_err(|_| failed())?;
-    let (version, key) = receiver.recv().map_err(|_| failed())?;
+    let Some((loan, key)) = on_main(app, move || (clipboard::lend(&owned), paste_key())) else { return false };
+    let version = loan.version;
+    if press_paste(key).is_none() {
+        on_main(app, move || clipboard::give_back(version));
+        return false;
+    }
 
-    let pasted = press_paste(key);
-    // The app reads the clipboard in its own time.
-    std::thread::sleep(Duration::from_millis(500));
-    _ = app.run_on_main_thread(move || {
-        let saved = SAVED.with(|saved| saved.take());
-        // Unless someone copied something in the meantime.
-        if NSPasteboard::generalPasteboard().changeCount() == version {
-            NSPasteboard::generalPasteboard().clearContents();
-            write(saved);
+    // The app reads the clipboard in its own time. The next dictation does not have to wait for that.
+    let (app, text) = (app.clone(), text.to_owned());
+    let pasting = std::thread::spawn(move || {
+        if clipboard::wait(&loan.read, PATIENCE) {
+            on_main(&app, move || clipboard::give_back(version));
+        } else if on_main(&app, move || clipboard::leave(version, &text)) == Some(true) {
+            unread();
         }
     });
-    pasted.ok_or_else(failed)
+    *PASTING.lock().unwrap() = Some(pasting);
+    true
 }
 
-thread_local! {
-    /// The clipboard's own content while ours is on it. Used on the main thread only.
-    static SAVED: std::cell::RefCell<Saved> = const { std::cell::RefCell::new(Vec::new()) };
+/// Runs `act` on the main thread and waits for its result. None if Wren is closing.
+fn on_main<T: Send + 'static>(app: &AppHandle, act: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (sender, receiver) = channel();
+    app.run_on_main_thread(move || _ = sender.send(act())).ok()?;
+    receiver.recv().ok()
 }
 
 /// The key that means V together with ⌘: it is elsewhere on some keyboard layouts, such as Dvorak. For the main thread
