@@ -7,10 +7,10 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
+use objc2_app_kit::{NSApplication, NSEvent, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
 use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
-use objc2_core_foundation::{CFBoolean, CFDictionary};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
@@ -148,12 +148,12 @@ pub fn type_text(app: &AppHandle, text: &str) -> Result<(), String> {
     let owned = text.to_owned();
     app.run_on_main_thread(move || {
         SAVED.with(|saved| *saved.borrow_mut() = save());
-        _ = sender.send(put(&owned, true));
+        _ = sender.send((put(&owned, true), paste_key()));
     })
     .map_err(|_| failed())?;
-    let version = receiver.recv().map_err(|_| failed())?;
+    let (version, key) = receiver.recv().map_err(|_| failed())?;
 
-    let pasted = press_paste();
+    let pasted = press_paste(key);
     // The app reads the clipboard in its own time.
     std::thread::sleep(Duration::from_millis(500));
     _ = app.run_on_main_thread(move || {
@@ -172,17 +172,30 @@ thread_local! {
     static SAVED: std::cell::RefCell<Saved> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn press_paste() -> Option<()> {
+/// The key that means V together with ⌘: it is elsewhere on some keyboard layouts, such as Dvorak. For the main thread
+/// only, as macOS looks up layouts nowhere else.
+fn paste_key() -> u16 {
     const V: u16 = 9;
+    // The keys that type something. Asking a modifier key for its letter would be an error.
+    let mut keys = 0..=50;
+    let is_v = |key: &u16| {
+        let letter = press(*key, true).and_then(|e| NSEvent::eventWithCGEvent(&e)).and_then(|e| e.characters());
+        letter.is_some_and(|l| l.to_string() == "v")
+    };
+    keys.find(is_v).unwrap_or(V)
+}
+
+/// ⌘ and `key`, going down or up. The letter must not be set on the event: menus ignore a ⌘V that has one.
+fn press(key: u16, down: bool) -> Option<CFRetained<CGEvent>> {
     let source = CGEventSource::new(CGEventSourceStateID::Private);
+    let event = CGEvent::new_keyboard_event(source.as_deref(), key, down)?;
+    CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
+    Some(event)
+}
+
+fn press_paste(key: u16) -> Option<()> {
     for down in [true, false] {
-        let event = CGEvent::new_keyboard_event(source.as_deref(), V, down)?;
-        CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
-        // The key at that place is not V on every keyboard layout, so say which letter is meant.
-        let letter = [b'v' as u16];
-        // SAFETY: the pointer is to `letter`, whose length is given.
-        unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), 1, letter.as_ptr()) };
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&press(key, down)?));
         std::thread::sleep(Duration::from_millis(15));
     }
     Some(())
