@@ -3,6 +3,7 @@ name = "wren"
 version = "0.2.0"
 description = "Talk, and it types. On-device dictation for every app."
 edition = "2024"
+license = "MIT"
 
 [lib]
 name = "wren_lib"
