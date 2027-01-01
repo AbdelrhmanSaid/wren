@@ -8,7 +8,7 @@ use tauri_nspanel::objc2_foundation::{NSPoint, NSPointInRect};
 use tauri_nspanel::{CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask};
 
 const WIDTH: f64 = 420.0;
-const HEIGHT: f64 = 72.0;
+const HEIGHT: f64 = 88.0;
 
 use panel::Pill;
 

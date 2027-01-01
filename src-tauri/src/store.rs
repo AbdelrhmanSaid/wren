@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::audio::Microphone;
 use crate::dictionary::Entry;
 
 /// Older notes are dropped beyond this many.
@@ -26,6 +27,8 @@ pub struct Settings {
     /// The dialect or script to use, for languages where the user has chosen one.
     pub variants: BTreeMap<String, String>,
     pub shortcut: String,
+    /// The microphone to use while it is connected. None for the one chosen in macOS.
+    pub microphone: Option<Microphone>,
     pub keep_history: bool,
     pub dictionary: Vec<Entry>,
 }
@@ -39,6 +42,7 @@ impl Default for Settings {
             spoken: BTreeSet::new(),
             variants: BTreeMap::new(),
             shortcut: "Alt+Shift+Space".into(),
+            microphone: None,
             keep_history: true,
             dictionary: Vec::new(),
         }
@@ -98,8 +102,8 @@ impl Store {
         Ok(result)
     }
 
-    /// Counts a dictation, and keeps its text unless the user asked not to.
-    pub fn add_note(&self, text: &str, words: u64, seconds: f64) -> Result<(), String> {
+    /// Counts a dictation, and keeps its text unless the user asked not to. Returns whether it is kept.
+    pub fn add_note(&self, text: &str, words: u64, seconds: f64) -> Result<bool, String> {
         let keep = self.settings().keep_history;
         self.change_history(|history| {
             history.words += words;
@@ -109,6 +113,7 @@ impl Store {
                 history.notes.insert(0, Note { id: now().max(newest + 1), text: text.into() });
                 history.notes.truncate(NOTES);
             }
+            keep
         })
     }
 }
@@ -150,9 +155,9 @@ mod tests {
         let dir = folder("kept");
         let store = Store::open(&dir);
         store.change(|s| s.language = Some("en".into())).unwrap();
-        store.add_note("Hello there.", 2, 1.5).unwrap();
+        assert!(store.add_note("Hello there.", 2, 1.5).unwrap());
         store.change(|s| s.keep_history = false).unwrap();
-        store.add_note("A secret.", 2, 1.0).unwrap();
+        assert!(!store.add_note("A secret.", 2, 1.0).unwrap());
         let again = Store::open(&dir);
         assert_eq!(again.settings().language.as_deref(), Some("en"));
         let history = again.history();

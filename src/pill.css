@@ -17,8 +17,8 @@ body {
 #pill {
   display: grid;
   place-items: center;
-  height: 36px;
-  padding: 0 18px;
+  min-height: 36px;
+  padding: 6px 18px;
   box-sizing: border-box;
   border-radius: 18px;
   color: #f4f3f0;
@@ -49,11 +49,11 @@ body {
   display: none;
   margin: 0;
   overflow: hidden;
-  max-width: 340px;
+  max-width: 350px;
   color: #f4f3f0;
   font: 500 13px/1 system-ui, sans-serif;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  text-wrap: balance;
 }
 
 [data-show="message"] #waves {
@@ -61,7 +61,9 @@ body {
 }
 
 [data-show="message"] #message {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   line-height: 18px;
 }
 

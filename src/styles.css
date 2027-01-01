@@ -712,6 +712,11 @@ li .add {
   background: none;
 }
 
+.setting .variant select {
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
 .variant select:hover {
   color: var(--ink);
   background: var(--press);

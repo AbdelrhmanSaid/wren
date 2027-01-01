@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod catalog;
+pub mod clipboard;
 pub mod dictation;
 pub mod dictionary;
 pub mod downloads;
@@ -24,6 +25,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, path::BaseDirectory};
 use tauri_plugin_autostart::ManagerExt as _;
 
+use audio::Microphone;
 use catalog::Pack;
 use dictation::{Dictation, Origin, Signal};
 use dictionary::Entry;
@@ -326,6 +328,19 @@ fn pause_shortcut(app: AppHandle, store: State<Store>, paused: bool) {
 }
 
 #[tauri::command(async)]
+fn microphones() -> Vec<Microphone> {
+    audio::microphones()
+}
+
+/// Chooses the microphone to use, or none for the one chosen in macOS.
+#[tauri::command(async)]
+fn set_microphone(app: AppHandle, store: State<Store>, microphone: Option<Microphone>) -> Result<(), String> {
+    store.change(|s| s.microphone = microphone)?;
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn set_keep_history(app: AppHandle, store: State<Store>, keep: bool) -> Result<(), String> {
     store.change(|s| s.keep_history = keep)?;
     changed(&app);
@@ -333,15 +348,21 @@ fn set_keep_history(app: AppHandle, store: State<Store>, keep: bool) -> Result<(
 }
 
 #[tauri::command(async)]
-fn remove_note(app: AppHandle, store: State<Store>, id: u64) -> Result<(), String> {
+fn remove_note(app: AppHandle, store: State<Store>, dictation: State<Dictation>, id: u64) -> Result<(), String> {
+    if let Some(note) = store.history().notes.iter().find(|n| n.id == id) {
+        dictation.forget(Some(&note.text));
+    }
     store.change_history(|h| h.notes.retain(|n| n.id != id))?;
+    update_menu(&app);
     changed(&app);
     Ok(())
 }
 
 #[tauri::command(async)]
-fn clear_history(app: AppHandle, store: State<Store>) -> Result<(), String> {
+fn clear_history(app: AppHandle, store: State<Store>, dictation: State<Dictation>) -> Result<(), String> {
+    dictation.forget(None);
     store.change_history(|h| h.notes.clear())?;
+    update_menu(&app);
     changed(&app);
     Ok(())
 }
@@ -397,6 +418,14 @@ fn cancel_dictation(dictation: State<Dictation>) {
     dictation.send(Signal::Cancel);
 }
 
+/// Copies the last text that was dictated.
+#[tauri::command(async)]
+fn copy_last(app: AppHandle, dictation: State<Dictation>) {
+    if let Some(text) = dictation.last() {
+        system::copy(&app, &text);
+    }
+}
+
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = app.state::<Store>().settings();
     let models = &app.state::<Folders>().models;
@@ -412,11 +441,13 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         languages.append(&CheckMenuItem::with_id(app, id, language.name, true, chosen, None::<&str>)?)?;
     }
     languages.set_enabled(installed().next().is_some())?;
+    let spoken = app.state::<Dictation>().last().is_some();
     let menu = Menu::with_items(
         app,
         &[
             &MenuItem::with_id(app, "open", "Open Wren", true, None::<&str>)?,
             &MenuItem::with_id(app, "dictate", "Start or Stop Dictating", true, None::<&str>)?,
+            &MenuItem::with_id(app, "copy-last", "Copy Last Dictation", spoken, None::<&str>)?,
             &languages,
             &PredefinedMenuItem::separator(app)?,
         ],
@@ -487,7 +518,8 @@ pub fn run() {
                         show_main(app);
                         _ = app.emit_to("main", "see-update", ());
                     }
-                    "quit" => app.exit(0),
+                    "copy-last" => copy_last(app.clone(), app.state()),
+                    "quit" => app.state::<Dictation>().send(Signal::Quit),
                     id => {
                         if let Some(code) = id.strip_prefix("language:") {
                             let (app, code) = (app.clone(), code.to_string());
@@ -529,6 +561,8 @@ pub fn run() {
             remove_entry,
             set_shortcut,
             pause_shortcut,
+            microphones,
+            set_microphone,
             set_keep_history,
             remove_note,
             clear_history,
@@ -539,7 +573,8 @@ pub fn run() {
             look_for_update,
             install_update,
             toggle_dictation,
-            cancel_dictation
+            cancel_dictation,
+            copy_last
         ])
         .build(tauri::generate_context!())
         .expect("error while building the app")

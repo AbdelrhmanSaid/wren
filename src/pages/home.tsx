@@ -117,7 +117,7 @@ function Notes() {
       <p class="empty">
         {snapshot.value!.settings.keepHistory
           ? "What you say is listed here, so nothing gets lost."
-          : "History is off. Nothing you say is kept."}
+          : "History is off. Only the last thing you said can be copied, from the menu bar, until you quit Wren."}
       </p>
     );
   }
